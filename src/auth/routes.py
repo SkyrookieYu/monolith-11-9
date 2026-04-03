@@ -101,14 +101,10 @@ def get_profile():
         ]
         unread_count = _notif_service.get_unread_count(current_user.id)
 
+    user_info["monthly_spending"] = monthly_spending
+
     return jsonify({
-        "user": {
-            "id": user_info["id"],
-            "username": user_info["username"],
-            "email": user_info["email"],
-            "is_admin": user_info["is_admin"],
-            "monthly_spending": monthly_spending,
-        },
+        "user": user_info,
         "recent_orders": recent_orders,
         "unread_notifications": unread_notifications,
         "unread_count": unread_count,

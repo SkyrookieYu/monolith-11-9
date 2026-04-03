@@ -9,7 +9,7 @@ from src.notifications.models import Notification, NotificationPreference
 
 
 # ========================================================================
-#  依賴注入 —— 跨模組查詢透過注入的 service 物件，而非直接 import
+#  依賴注入
 # ========================================================================
 
 _auth_service = None
@@ -17,20 +17,52 @@ _orders_service = None
 
 
 def init_auth_service(service):
-    """注入 auth 服務，用於查詢使用者資訊。"""
     global _auth_service
     _auth_service = service
 
 
 def init_orders_service(service):
-    """注入 orders 服務，用於查詢訂單資訊。"""
     global _orders_service
     _orders_service = service
 
 
 # ========================================================================
-#  核心 helper 函式
+#  核心 helper
 # ========================================================================
+
+
+def _resolve_channel_and_address(prefs, user_info):
+    """根據偏好和使用者資訊，決定通知管道與收件地址。
+    回傳 (channel, delivery_address)；若無可用管道則回傳 (None, None)。
+    """
+    if prefs and prefs.notify_by_email:
+        return "email", user_info.get("email") if user_info else None
+    if prefs and prefs.notify_by_sms:
+        return "sms", user_info.get("phone") if user_info else None
+    # 無偏好時預設 email
+    return "email", user_info.get("email") if user_info else None
+
+
+def _send_to_user(user_id, type, title, message, order_id=None, pref_flag=None):
+    """查偏好 → 查使用者資訊 → 決定管道 → 建立並發送通知。
+    pref_flag: 若指定（如 "notify_on_order_status"），會檢查該偏好是否開啟。
+    """
+    prefs = _get_or_create_prefs(user_id)
+    if pref_flag and not getattr(prefs, pref_flag, True):
+        return None
+
+    user_info = _auth_service.get_user_by_id(user_id)
+    channel, delivery_address = _resolve_channel_and_address(prefs, user_info)
+
+    return create_and_send_notification(
+        user_id=user_id,
+        order_id=order_id,
+        type=type,
+        channel=channel,
+        delivery_address=delivery_address,
+        title=title,
+        message=message,
+    )
 
 
 def create_and_send_notification(user_id, type, title, message, channel="email",
@@ -46,14 +78,12 @@ def create_and_send_notification(user_id, type, title, message, channel="email",
         delivery_address=delivery_address,
     )
     db.session.add(notif)
-    db.session.flush()
-
     _send_notification(notif)
     return notif
 
 
 def _send_notification(notif):
-    """模擬發送通知 —— 取代原本 Notification.send() 方法，不再查詢 User 模型。"""
+    """模擬發送通知，不再查詢 User 模型。"""
     if notif.channel == "email":
         print(f"[EMAIL] To: {notif.delivery_address} | Subject: {notif.title} | Body: {notif.message}")
     elif notif.channel == "sms":
@@ -74,13 +104,12 @@ def _get_or_create_prefs(user_id):
 
 
 # ========================================================================
-#  事件處理函式 —— 訂閱來自 auth / orders 模組的事件
+#  事件處理函式
 # ========================================================================
 
 
 def on_user_registered(user_id, username, email):
-    """處理 user_registered 事件 —— 發送歡迎通知並建立預設偏好設定。"""
-    # 發送歡迎通知
+    """處理 user.registered 事件。"""
     create_and_send_notification(
         user_id=user_id,
         type="welcome",
@@ -89,13 +118,11 @@ def on_user_registered(user_id, username, email):
         title="歡迎加入！",
         message=f"嗨 {username}，歡迎來到我們的商店！立即瀏覽商品並下單吧。",
     )
-
-    # 建立預設通知偏好
     _get_or_create_prefs(user_id)
 
 
 def on_password_reset(user_id, email, reset_token):
-    """處理 password_reset 事件 —— 發送密碼重設通知。"""
+    """處理 user.password_reset 事件。"""
     create_and_send_notification(
         user_id=user_id,
         type="password_reset",
@@ -107,113 +134,64 @@ def on_password_reset(user_id, email, reset_token):
 
 
 def on_order_created(order_id, user_id, total_amount):
-    """處理 order_created 事件 —— 檢查偏好後發送訂單建立通知。"""
-    prefs = _get_or_create_prefs(user_id)
-    if not prefs.notify_on_order_status:
-        return
-
-    # 透過注入的 auth_service 取得使用者資訊
-    user_info = _auth_service.get_user_by_id(user_id)
-    delivery_address = user_info.get("email") if user_info else None
-
-    # 根據偏好決定通知頻道
-    channel = "email" if prefs.notify_by_email else "sms"
-
-    create_and_send_notification(
-        user_id=user_id,
-        order_id=order_id,
-        type="order_status",
-        channel=channel,
-        delivery_address=delivery_address,
+    """處理 order.created 事件。"""
+    _send_to_user(
+        user_id, "order_status",
         title=f"訂單 #{order_id} 已建立",
         message=f"您的訂單已成功建立，總金額 ${total_amount:.2f}，我們會盡快處理。",
+        order_id=order_id,
+        pref_flag="notify_on_order_status",
     )
 
 
 def on_order_status_changed(order_id, user_id, old_status, new_status):
-    """處理 order_status_changed 事件 —— 檢查偏好後發送狀態變更通知。"""
-    prefs = _get_or_create_prefs(user_id)
-    if not prefs.notify_on_order_status:
-        return
-
-    # 透過注入的 auth_service 取得使用者資訊
-    user_info = _auth_service.get_user_by_id(user_id)
-    delivery_address = user_info.get("email") if user_info else None
-
-    channel = "email" if prefs.notify_by_email else "sms"
-
-    create_and_send_notification(
-        user_id=user_id,
-        order_id=order_id,
-        type="order_status",
-        channel=channel,
-        delivery_address=delivery_address,
+    """處理 order.status_changed 事件。"""
+    _send_to_user(
+        user_id, "order_status",
         title=f"訂單 #{order_id} 狀態更新",
         message=f"您的訂單狀態已從 {old_status} 變更為 {new_status}。",
+        order_id=order_id,
+        pref_flag="notify_on_order_status",
     )
 
 
 def on_order_cancelled(order_id, user_id, username, total_amount, admin_ids):
-    """處理 order_cancelled 事件 —— 通知訂單擁有者及所有管理員。"""
-    # 通知訂單擁有者（狀態變更）
-    prefs = _get_or_create_prefs(user_id)
-    user_info = _auth_service.get_user_by_id(user_id)
-    delivery_address = user_info.get("email") if user_info else None
-
-    channel = "email" if prefs.notify_by_email else "sms"
-
-    create_and_send_notification(
-        user_id=user_id,
-        order_id=order_id,
-        type="order_status",
-        channel=channel,
-        delivery_address=delivery_address,
+    """處理 order.cancelled 事件 —— 通知訂單擁有者及所有管理員。"""
+    _send_to_user(
+        user_id, "order_status",
         title=f"訂單 #{order_id} 已取消",
-        message=f"您的訂單狀態已從 pending 變更為 cancelled。",
+        message="您的訂單狀態已從 pending 變更為 cancelled。",
+        order_id=order_id,
+        pref_flag="notify_on_order_status",
     )
 
-    # 通知每位管理員
-    for admin_id in admin_ids:
-        admin_info = _auth_service.get_user_by_id(admin_id)
-        admin_email = admin_info.get("email") if admin_info else None
-
+    # 批次取得所有管理員資訊，避免 N+1
+    admin_infos = {aid: _auth_service.get_user_by_id(aid) for aid in admin_ids}
+    for admin_id, admin_info in admin_infos.items():
         create_and_send_notification(
             user_id=admin_id,
             order_id=order_id,
             type="order_status",
             channel="email",
-            delivery_address=admin_email,
+            delivery_address=admin_info.get("email") if admin_info else None,
             title=f"訂單 #{order_id} 已取消",
             message=f"使用者 {username} 取消了訂單 #{order_id}（金額: ${total_amount:.2f}）。",
         )
 
 
 def on_order_shipped(order_id, user_id, tracking_number):
-    """處理 order_shipped 事件 —— 發送含追蹤碼的出貨通知。"""
-    prefs = _get_or_create_prefs(user_id)
-    user_info = _auth_service.get_user_by_id(user_id)
-
-    # 使用者偏好 sms 就用 sms，否則用 email
-    if prefs.notify_by_sms:
-        channel = "sms"
-        delivery_address = user_info.get("phone") if user_info else None
-    else:
-        channel = "email"
-        delivery_address = user_info.get("email") if user_info else None
-
-    create_and_send_notification(
-        user_id=user_id,
-        order_id=order_id,
-        type="order_status",
-        channel=channel,
-        delivery_address=delivery_address,
+    """處理 order.shipped 事件。"""
+    _send_to_user(
+        user_id, "order_status",
         title=f"訂單 #{order_id} 已出貨",
         message=f"您的包裹已出貨！追蹤碼：{tracking_number}",
+        order_id=order_id,
+        pref_flag="notify_on_order_status",
     )
 
 
 def on_vip_reached(order_id, user_id):
-    """處理 vip_reached 事件 —— 發送 VIP 恭喜通知。"""
+    """處理 order.vip_reached 事件。"""
     user_info = _auth_service.get_user_by_id(user_id)
     username = user_info.get("username", "") if user_info else ""
     delivery_address = user_info.get("email") if user_info else None
@@ -229,7 +207,7 @@ def on_vip_reached(order_id, user_id):
 
 
 # ========================================================================
-#  從原始 services.py 遷移的通知查詢與管理函式
+#  通知查詢與管理
 # ========================================================================
 
 
@@ -260,7 +238,7 @@ def get_unread_count(user_id):
 
 
 def get_user_notification_prefs(user_id):
-    """取得使用者的通知偏好設定，以字典形式回傳。"""
+    """取得使用者的通知偏好設定。"""
     prefs = _get_or_create_prefs(user_id)
     return {
         "user_id": prefs.user_id,
@@ -289,43 +267,27 @@ def update_notification_prefs(user_id, **kwargs):
 
 
 def send_promotion_notification(title, message, target_audience="all"):
-    """發送促銷通知 —— 透過注入的 service 取得受眾資訊，不直接查 User 或 Order。"""
-    # 取得所有啟用促銷通知的使用者
+    """發送促銷通知 —— 透過注入的 service 取得受眾資訊。"""
     prefs_list = NotificationPreference.query.filter_by(notify_on_promotion=True).all()
 
     if target_audience == "vip":
-        # 篩選 VIP 使用者：最近消費超過 5000
-        filtered_prefs = []
-        for p in prefs_list:
-            total = _orders_service.get_recent_order_total(p.user_id)
-            if total > 5000:
-                filtered_prefs.append(p)
-        prefs_list = filtered_prefs
+        prefs_list = [
+            p for p in prefs_list
+            if _orders_service.get_recent_order_total(p.user_id) > 5000
+        ]
     elif target_audience == "inactive_buyers":
-        # 排除近 60 天內有下單的活躍買家
         active_ids = set(_orders_service.get_active_buyer_ids(since_days=60))
         prefs_list = [p for p in prefs_list if p.user_id not in active_ids]
-    # target_audience == "all" 時不需額外篩選
+
+    # 批次取得所有目標使用者資訊，避免 N+1
+    user_ids = [p.user_id for p in prefs_list]
+    user_infos = {uid: _auth_service.get_user_by_id(uid) for uid in user_ids}
 
     sent_count = 0
     for p in prefs_list:
-        # 根據偏好決定頻道
-        if p.notify_by_email:
-            channel = "email"
-        elif p.notify_by_sms:
-            channel = "sms"
-        else:
+        channel, delivery_address = _resolve_channel_and_address(p, user_infos.get(p.user_id))
+        if not channel or not delivery_address:
             continue
-
-        # 透過 auth_service 取得使用者的聯絡資訊
-        user_info = _auth_service.get_user_by_id(p.user_id)
-        if not user_info:
-            continue
-
-        if channel == "email":
-            delivery_address = user_info.get("email")
-        else:
-            delivery_address = user_info.get("phone")
 
         create_and_send_notification(
             user_id=p.user_id,
@@ -354,19 +316,18 @@ def send_pending_notifications():
 
 
 def get_notification_stats():
-    """通知統計 —— 不直接查詢 User 表，改透過 auth_service 取得使用者名稱。"""
+    """通知統計。"""
     total = Notification.query.count()
     sent = Notification.query.filter_by(is_sent=True).count()
     unread = Notification.query.filter_by(is_read=False).count()
 
-    # 按類型統計
     by_type = (
         db.session.query(Notification.type, db.func.count(Notification.id))
         .group_by(Notification.type)
         .all()
     )
 
-    # 最活躍的收件者 —— 先查通知數量，再透過 auth_service 解析使用者名稱
+    # 批次取得 top recipients 的使用者名稱
     top_user_rows = (
         db.session.query(Notification.user_id, db.func.count(Notification.id))
         .group_by(Notification.user_id)
@@ -375,10 +336,13 @@ def get_notification_stats():
         .all()
     )
 
+    user_ids = [uid for uid, _ in top_user_rows]
+    user_infos = {uid: _auth_service.get_user_by_id(uid) for uid in user_ids} if _auth_service else {}
+
     top_recipients = []
     for uid, count in top_user_rows:
-        user_info = _auth_service.get_user_by_id(uid) if _auth_service else None
-        username = user_info.get("username", f"user_{uid}") if user_info else f"user_{uid}"
+        info = user_infos.get(uid)
+        username = info.get("username", f"user_{uid}") if info else f"user_{uid}"
         top_recipients.append({"username": username, "count": count})
 
     return {

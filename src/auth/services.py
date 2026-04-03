@@ -117,12 +117,14 @@ def check_user_admin(user_id):
 
 def get_admin_user_ids():
     """回傳所有管理員的 user id 列表。"""
-    admins = User.query.filter_by(is_admin=True).all()
-    return [admin.id for admin in admins]
+    rows = db.session.query(User.id).filter_by(is_admin=True).all()
+    return [row[0] for row in rows]
 
 
 def get_user_count():
     """回傳使用者統計：總數與啟用數。"""
-    total = User.query.count()
-    active = User.query.filter_by(is_active=True).count()
-    return {"total": total, "active": active}
+    row = db.session.query(
+        db.func.count(User.id),
+        db.func.count(db.case((User.is_active == True, 1))),  # noqa: E712
+    ).one()
+    return {"total": row[0], "active": row[1]}

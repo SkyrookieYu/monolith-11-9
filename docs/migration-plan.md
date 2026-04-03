@@ -264,14 +264,15 @@ def get_profile():
 
 ### Phase 0：基礎建設
 
-**目標**：建立解耦基礎設施，不改變任何現有行為。
+**目標**：建立解耦基礎設施與測試框架，不改變任何現有行為。
 
 **步驟**：
 1. 建立 `database.py`，將 `db = SQLAlchemy()` 從 `models.py` 移出
 2. `models.py` 改為 `from database import db`
 3. 建立 `events.py`（事件匯流排）
 4. 建立 `auth/`、`orders/`、`notifications/` 目錄，各放空的 `__init__.py`
-5. 確認 `python seed.py` 正常執行、所有 API 行為不變
+5. 建立 `tests/conftest.py`（共用 fixtures：app、client、db、預設使用者）
+6. 確認 `python seed.py` 正常執行、所有 API 行為不變
 
 ### Phase 1：抽取 Notifications 模組
 
@@ -300,11 +301,14 @@ def get_profile():
 
 5. 修改 `app.py`：註冊 Blueprint + 事件訂閱
 
+6. 撰寫 `tests/test_notifications.py`
+   - 事件處理：歡迎通知、訂單通知、取消通知
+   - 通知偏好：get/update、SMS/Email 管道切換
+   - 促銷發送：all/vip/inactive 受眾
+
 **驗證**：
 - `python seed.py` 正常，通知仍然建立並「發送」
-- `POST /api/auth/register` → 歡迎通知透過事件觸發
-- `POST /api/orders` → 訂單通知透過事件觸發
-- `GET /api/notifications` → 查詢正常
+- `python -m pytest tests/test_notifications.py -v` 全部通過
 
 ### Phase 2：抽取 Auth 模組
 
@@ -330,10 +334,13 @@ def get_profile():
 
 4. 修改 `app.py`：註冊 Blueprint + 注入 auth service 到其他模組
 
+5. 撰寫 `tests/test_auth.py`
+   - Service 層：註冊/登入/重設密碼、profile CRUD、service interface（get_user_by_id 等）
+   - 路由層：register/login/reset-password API 端點
+
 **驗證**：
+- `python -m pytest tests/test_auth.py -v` 全部通過
 - 完整的註冊 / 登入 / 登出流程
-- 密碼重設 → 事件觸發通知
-- `GET /api/auth/profile` → 聚合資料完整
 
 ### Phase 3：抽取 Orders 模組
 
@@ -357,11 +364,14 @@ def get_profile():
 
 5. `admin_overview` 移到 `app.py` 作為聚合路由
 
+6. 撰寫 `tests/test_orders.py`
+   - 訂單生命週期：建立→確認→出貨、取消權限、VIP 事件
+   - Service interface：get_recent_order_total、get_order_stats 等
+
 **驗證**：
+- `python -m pytest tests/ -v` 全部通過（三個模組的測試一起跑）
 - 完整訂單生命週期：建立 → 確認 → 出貨 → 送達
-- 訂單取消 → 管理員收到通知
 - VIP 通知（月消費 > $10,000）
-- `GET /api/admin/overview` 資料正確
 
 ### Phase 4：最終清理
 
@@ -374,6 +384,7 @@ def get_profile():
    - 沒有任何跨模組的直接 model import
    - 所有溝通只透過 events.py 和注入的 service interface
    - `python seed.py` 完整通過
+   - `python -m pytest tests/ -v` 全部通過
 
 ---
 
